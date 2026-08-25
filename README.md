@@ -171,6 +171,8 @@ agent = NetdataLLMAgent(netdata_urls, model='gpt-4o-mini')
 # agent = NetdataLLMAgent(netdata_urls, model='claude-3-5-sonnet-20241022', platform='anthropic')
 # create agent using ollama
 # agent = NetdataLLMAgent(netdata_urls, model='llama3.1', platform='ollama')
+# create agent using openrouter (any OpenAI-compatible gateway)
+# agent = NetdataLLMAgent(netdata_urls, model='openai/gpt-4o-mini', platform='openrouter')
 
 # chat with the agent
 agent.chat('How much disk space is on london?', verbose=True, no_print=False)
