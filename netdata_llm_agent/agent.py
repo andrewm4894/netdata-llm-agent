@@ -5,6 +5,9 @@
 NetdataLLMAgent is a language model agent that can interact with Netdata API to provide information about Netdata charts, chart info, and chart data.
 """
 
+import os
+
+from openai import PermissionDeniedError
 from langgraph.prebuilt import create_react_agent
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
@@ -54,6 +57,12 @@ SUPPORTED_MODELS = {
     "ollama": ["llama3.1"],
 }
 
+# Platforms that expose an OpenAI-compatible API. The user picks the model, so
+# these platforms do not restrict the model to a fixed list.
+OPENAI_COMPATIBLE_PLATFORMS = {
+    "openrouter": "https://openrouter.ai/api/v1",
+}
+
 
 class NetdataLLMAgent:
     """
@@ -64,6 +73,9 @@ class NetdataLLMAgent:
         model: Language model to use. Default is 'gpt-4o'.
         system_prompt: System prompt to use. Default is SYSTEM_PROMPT.
         platform: Platform to use. Default is 'openai'.
+        base_url: Base URL for an OpenAI-compatible gateway. Default is None.
+        api_key: API key for the platform. Default is None, which reads the key
+            from the environment.
     """
 
     def __init__(
@@ -72,13 +84,18 @@ class NetdataLLMAgent:
         model: str = "gpt-4o",
         system_prompt: str = SYSTEM_PROMPT,
         platform: str = "openai",
+        base_url: str = None,
+        api_key: str = None,
     ):
         self.netdata_host_urls = netdata_host_urls
         self.system_prompt = self._create_system_prompt(
             system_prompt, netdata_host_urls
         )
         self.messages = {"messages": []}
+        self.model = model
         self.platform = platform
+        self.base_url = base_url
+        self.api_key = api_key
         self.llm = self._create_llm(model)
         self.tools = [
             tool(get_info, parse_docstring=True),
@@ -98,16 +115,32 @@ class NetdataLLMAgent:
 
     def _create_llm(self, model: str):
         """
-        Create the language model agent.
+        Create the language model.
 
         Args:
             model: Language model to use.
+
+        Returns:
+            A LangChain chat model for the configured platform.
+
+        Raises:
+            ValueError: If the platform or model is not supported.
         """
+        if self.platform in OPENAI_COMPATIBLE_PLATFORMS:
+            from langchain_openai import ChatOpenAI
+
+            base_url = self.base_url or OPENAI_COMPATIBLE_PLATFORMS[self.platform]
+            api_key = self.api_key or os.environ.get(
+                f"{self.platform.upper()}_API_KEY"
+            )
+            return ChatOpenAI(model=model, base_url=base_url, api_key=api_key)
         if self.platform == "openai":
             from langchain_openai import ChatOpenAI
 
             if model in SUPPORTED_MODELS["openai"]:
-                return ChatOpenAI(model=model)
+                return ChatOpenAI(
+                    model=model, base_url=self.base_url, api_key=self.api_key
+                )
         elif self.platform == "anthropic":
             from langchain_anthropic import ChatAnthropic
 
@@ -116,12 +149,12 @@ class NetdataLLMAgent:
         elif self.platform == "ollama":
             from langchain_ollama import ChatOllama
 
-            if model not in SUPPORTED_MODELS["ollama"]:
+            if model in SUPPORTED_MODELS["ollama"]:
                 return ChatOllama(model=model)
-        else:
-            raise ValueError(
-                f"Platform {self.platform} and model {model} not supported."
-            )
+
+        raise ValueError(
+            f"Platform {self.platform} and model {model} not supported."
+        )
 
     def _create_system_prompt(self, base_prompt: str, netdata_host_urls: list) -> str:
         """
@@ -166,7 +199,12 @@ class NetdataLLMAgent:
             self.messages["messages"].append(HumanMessage(content=message))
         else:
             self.messages = {"messages": [HumanMessage(content=message)]}
-        messages_updated = self.agent.invoke(self.messages)
+        try:
+            messages_updated = self.agent.invoke(self.messages)
+        except PermissionDeniedError as error:
+            raise PermissionError(
+                f"Platform '{self.platform}' refused model '{self.model}': {error}"
+            ) from error
         len_messages_updated = len(messages_updated["messages"])
         len_self_messages = len(self.messages["messages"])
         new_messages = messages_updated["messages"][
